@@ -7,8 +7,9 @@ import qs.Ui
 // Proton VPN (WireGuard via NetworkManager) on/off toggle for the Omarchy bar.
 //
 // ~/.local/bin/proton-wg does the work. `proton-wg status` prints Waybar-style
-// JSON with an icon, a tooltip, an "active" class when connected, and the
-// theme's green. Left-click runs `proton-wg toggle`.
+// JSON with an icon, a tooltip, a class ("active" when connected, "warning"
+// when connected but the server isn't answering), and a theme color for that
+// state. Left-click runs `proton-wg toggle`.
 //
 // This is a QML module rather than a plain "command" module so that the
 // connected state can be green. The command module always colors "active"
@@ -33,7 +34,9 @@ WidgetButton {
     try { d = JSON.parse(String(raw || "").trim()) } catch (e) { d = {} }
     icon = typeof d.text === "string" ? d.text.slice(0, 4) : ""
     tip = typeof d.tooltip === "string" ? d.tooltip.slice(0, 200) : "Proton VPN"
-    connected = d["class"] === "active"
+    // "active" = connected and answering (green); "warning" = connected but
+    // the server isn't answering (amber). Both use the color the script sends.
+    connected = d["class"] === "active" || d["class"] === "warning"
     if (typeof d.color === "string" && /^#[0-9a-fA-F]{6}$/.test(d.color))
       onColor = d.color
   }

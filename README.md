@@ -290,8 +290,26 @@ proton-wg on|off
 ```
 
 It controls the NetworkManager connection named `Proton US-FREE#113`. Set
-`PROTON_WG_CONN` to use another one. If a connect fails, it takes the
-connection back down so a half-made tunnel can't block traffic.
+`PROTON_WG_CONN` to use another one, and `PROTON_WG_EXPIRES` (YYYY-MM-DD) to
+that config's expiry date.
+
+**Checking the server actually answers.** NetworkManager marks a WireGuard
+connection active the moment the interface exists, even if the server never
+replies. An expired key or a dead server would then show "connected" while
+all traffic disappears. So:
+- **On connect,** the script pings Proton's in-tunnel DNS (`10.2.0.1`) and
+  needs reply bytes on the interface within 8 seconds. If none come, it takes
+  the tunnel down again and sends a "server not responding" notification.
+- **While connected,** each status poll reads the interface's `rx_bytes`
+  counter (no root needed). After 30 quiet seconds it sends one ping. If
+  nothing comes back within 8 seconds, the icon turns amber (shield with an
+  exclamation mark) and the tooltip lists likely causes. It goes green again
+  as soon as replies resume.
+- **Expiry:** in the last 30 days before `PROTON_WG_EXPIRES`, and after it,
+  the tooltip and the connect notification say when the config expires and
+  where to extend it.
+
+Probe state lives in `$XDG_RUNTIME_DIR/proton-wg.state`.
 
 **Setup:**
 1. On account.protonvpn.com/downloads, under WireGuard configuration, choose
@@ -322,7 +340,8 @@ small QML module that polls `proton-wg status` every 2 seconds and runs
 in the theme's urgent color (red), which reads as an error. Connected shows a
 shield with a padlock in the theme's `green`, read from the current theme's
 `colors.toml` so it follows theme changes. Disconnected shows a crossed-out
-shield in the normal bar color. Proton configs expire after a year (this one on Nov 28, 2027). You
+shield in the normal bar color. Connected but not answering shows an amber
+shield-alert in the theme's `yellow`. Proton configs expire after a year (this one on Nov 28, 2027). You
 can extend them from the same downloads page.
 
 ### Window half-snapping (`SUPER+[` / `SUPER+]`)

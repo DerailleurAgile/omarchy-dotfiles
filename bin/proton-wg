@@ -1,21 +1,46 @@
 #!/bin/bash
 # proton-wg: status and toggle for the Proton VPN WireGuard connection in
-# NetworkManager. It's the backend for the "proton-wg" command module in the
-# Omarchy bar.
+# NetworkManager. It's the backend for the proton-wg bar module
+# (bar/modules/proton-wg.qml).
 #
-#   proton-wg status   print Waybar-style JSON for the bar (icon, tooltip, class)
+#   proton-wg status   print JSON for the bar (icon, tooltip, class, color)
 #   proton-wg toggle   connect if off, disconnect if on, and send a notification
 #   proton-wg on|off   force a state
 #
 # This uses NetworkManager directly instead of Proton's own CLI, which crashes
 # under glib 2.90 (GLib issue #4140). The connection was imported from a
 # Proton account WireGuard config with `nmcli connection import`.
-# Set PROTON_WG_CONN to use a different connection.
+#
+# NetworkManager marks a WireGuard connection active as soon as the interface
+# exists, whether or not the server answers. An expired key or a dead server
+# then looks "connected" while sending all traffic into a black hole. So this
+# script checks that replies actually come back through the tunnel:
+#   - on connect, it pings Proton's in-tunnel DNS and requires reply bytes
+#     within PROBE_WAIT seconds, or it takes the tunnel down again;
+#   - while connected, `status` re-probes once the tunnel has gone quiet and
+#     reports "stalled" (amber) when nothing comes back.
+#
+# Settings (environment):
+#   PROTON_WG_CONN     NetworkManager connection name  (default "Proton US-FREE#113")
+#   PROTON_WG_EXPIRES  config expiry date, YYYY-MM-DD   (default 2027-11-28)
 
 CONN="${PROTON_WG_CONN:-Proton US-FREE#113}"
-ICON_ON=$'\U000F099D'    # nf-md-shield_lock
-ICON_OFF=$'\U000F099E'   # nf-md-shield_off_outline
+EXPIRES="${PROTON_WG_EXPIRES:-2027-11-28}"
+WARN_DAYS=30          # start warning this many days before expiry
+PROBE_HOST=10.2.0.1   # Proton's DNS server inside the tunnel
+PROBE_WAIT=8          # seconds to wait for a reply when checking
+QUIET_AFTER=30        # re-probe after this many seconds with no received bytes
+RENEW_URL="account.protonvpn.com/downloads"
+
+ICON_ON=$'\U000F099D'      # nf-md-shield_lock
+ICON_OFF=$'\U000F099E'     # nf-md-shield_off_outline
+ICON_STALLED=$'\U000F0ECC' # nf-md-shield_alert
 APP="Proton VPN"
+STATE="${XDG_RUNTIME_DIR:-/tmp}/proton-wg.state"
+
+THEME_COLORS="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/current/theme/colors.toml"
+
+# --- helpers -----------------------------------------------------------------
 
 is_up() {
   nmcli -t -f NAME connection show --active 2>/dev/null | grep -Fxq "$CONN"
@@ -25,15 +50,22 @@ exists() {
   nmcli -t -f NAME connection show 2>/dev/null | grep -Fxq "$CONN"
 }
 
+iface() {
+  nmcli -g connection.interface-name connection show "$CONN" 2>/dev/null
+}
+
+rx_bytes() {
+  cat "/sys/class/net/$1/statistics/rx_bytes" 2>/dev/null || echo 0
+}
+
 notify() {
   command -v notify-send >/dev/null && notify-send -a "$APP" "$@"
 }
 
-# The current Omarchy theme's green, for the bar icon when connected.
-theme_green() {
-  local f="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/current/theme/colors.toml" c
-  c=$(sed -nE 's/^green *= *"(#[0-9A-Fa-f]{6})".*/\1/p' "$f" 2>/dev/null | head -1)
-  printf '%s' "${c:-#4caf50}"
+theme_color() {   # theme_color <name> <fallback>
+  local c
+  c=$(sed -nE "s/^$1 *= *\"(#[0-9A-Fa-f]{6})\".*/\1/p" "$THEME_COLORS" 2>/dev/null | head -1)
+  printf '%s' "${c:-$2}"
 }
 
 json_escape() {
@@ -43,33 +75,141 @@ json_escape() {
   printf '%s' "$s"
 }
 
+# Whole days until EXPIRES (negative once expired); empty if the date is bad.
+days_left() {
+  local exp now
+  exp=$(date -d "$EXPIRES" +%s 2>/dev/null) || return
+  now=$(date -d "$(date +%F)" +%s)
+  echo $(( (exp - now) / 86400 ))
+}
+
+# Text to append to tooltips/notifications near or past expiry.
+expiry_note() {
+  local d
+  d=$(days_left)
+  [ -z "$d" ] && return
+  if (( d < 0 )); then
+    printf 'Config expired on %s. Extend it at %s.' "$EXPIRES" "$RENEW_URL"
+  elif (( d == 0 )); then
+    printf 'Config expires today (%s). Extend it at %s.' "$EXPIRES" "$RENEW_URL"
+  elif (( d <= WARN_DAYS )); then
+    printf 'Config expires in %d day%s (%s). Extend it at %s.' "$d" "$([ "$d" = 1 ] || echo s)" "$EXPIRES" "$RENEW_URL"
+  fi
+}
+
+# Send one ping through the tunnel and wait up to PROBE_WAIT seconds for any
+# received bytes. Returns 0 if something came back.
+probe() {
+  local ifc=$1 rx0 i
+  rx0=$(rx_bytes "$ifc")
+  ping -c 3 -i 1 -W 2 -I "$ifc" "$PROBE_HOST" >/dev/null 2>&1 &
+  for (( i = 0; i < PROBE_WAIT * 2; i++ )); do
+    sleep 0.5
+    if (( $(rx_bytes "$ifc") > rx0 )); then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# State file: <last_rx> <time rx last changed> <time of last probe> <stalled 0|1>
+read_state() {
+  [ -r "$STATE" ] && read -r S_RX S_CHANGED S_PROBE S_STALLED < "$STATE"
+  S_RX=${S_RX:-0}; S_CHANGED=${S_CHANGED:-0}; S_PROBE=${S_PROBE:-0}; S_STALLED=${S_STALLED:-0}
+}
+
+write_state() {
+  printf '%s %s %s %s\n' "$S_RX" "$S_CHANGED" "$S_PROBE" "$S_STALLED" > "$STATE"
+}
+
+reset_state() {
+  S_RX=$(rx_bytes "$(iface)"); S_CHANGED=$(date +%s); S_PROBE=0; S_STALLED=0
+  write_state
+}
+
+# Is a connected tunnel still getting replies? Called on every status poll
+# (every 2 s), so it must stay cheap: it only reads a counter, and at most
+# every QUIET_AFTER seconds it fires a background ping.
+check_health() {
+  local ifc now rx
+  ifc=$(iface)
+  now=$(date +%s)
+  rx=$(rx_bytes "$ifc")
+  read_state
+
+  if [ "$rx" != "$S_RX" ]; then
+    # Traffic is coming back: healthy.
+    S_RX=$rx; S_CHANGED=$now; S_PROBE=0; S_STALLED=0
+  elif (( S_PROBE > 0 && now - S_PROBE >= PROBE_WAIT )); then
+    # We probed and nothing came back.
+    S_STALLED=1
+  fi
+
+  # Quiet for a while (idle, or dead)? Ask the server, at most once per QUIET_AFTER.
+  if (( now - S_CHANGED >= QUIET_AFTER && (S_PROBE == 0 || now - S_PROBE >= QUIET_AFTER) )); then
+    ping -c 1 -W 3 -I "$ifc" "$PROBE_HOST" >/dev/null 2>&1 &
+    S_PROBE=$now
+  fi
+
+  write_state
+  (( S_STALLED == 0 ))
+}
+
+# --- actions -----------------------------------------------------------------
+
 connect() {
-  local err
-  if err=$(nmcli --wait 20 connection up "$CONN" 2>&1 >/dev/null); then
-    notify "VPN on" "Connected via $CONN"
-  else
-    # A half-made tunnel would block all traffic, so tear it down.
+  local err note
+  note=$(expiry_note)
+  if ! err=$(nmcli --wait 20 connection up "$CONN" 2>&1 >/dev/null); then
     nmcli connection down "$CONN" >/dev/null 2>&1
     notify -u critical "VPN failed to connect" "${err:0:200}"
     return 1
   fi
+  if ! probe "$(iface)"; then
+    # Up as far as NetworkManager is concerned, but the server isn't
+    # answering, so all traffic would vanish. Undo it.
+    nmcli connection down "$CONN" >/dev/null 2>&1
+    notify -u critical "VPN server not responding" \
+      "The tunnel came up but nothing came back, so it was turned off again. ${note:-Possible causes: the server is down, this network blocks WireGuard, or the config expired (it expires $EXPIRES).}"
+    return 1
+  fi
+  reset_state
+  notify "VPN on" "Connected via $CONN${note:+. $note}"
 }
 
 disconnect() {
   nmcli connection down "$CONN" >/dev/null 2>&1
+  rm -f "$STATE"
   notify "VPN off" "Back on your normal connection"
 }
 
+status() {
+  local c note tip
+  c=$(json_escape "$CONN")
+  note=$(expiry_note)
+
+  if ! exists; then
+    printf '{"text":"%s","tooltip":"Proton VPN: connection \\"%s\\" not found in NetworkManager"}\n' "$ICON_OFF" "$c"
+  elif ! is_up; then
+    tip="Proton VPN off. Click to connect ($c)."
+    printf '{"text":"%s","tooltip":"%s"}\n' "$ICON_OFF" "$(json_escape "$tip${note:+ $note}")"
+  elif check_health; then
+    tip="Proton VPN on ($c). Click to disconnect."
+    printf '{"text":"%s","tooltip":"%s","class":"active","color":"%s"}\n' \
+      "$ICON_ON" "$(json_escape "$tip${note:+ $note}")" "$(theme_color green '#4caf50')"
+  else
+    tip="Proton VPN connected but the server isn't answering, so traffic is likely blocked. Click to disconnect."
+    [ -z "$note" ] && note="Possible causes: the server is down, this network blocks WireGuard, or the config expired (it expires $EXPIRES)."
+    printf '{"text":"%s","tooltip":"%s","class":"warning","color":"%s"}\n' \
+      "$ICON_STALLED" "$(json_escape "$tip $note")" "$(theme_color yellow '#e0a030')"
+  fi
+}
+
+# --- main --------------------------------------------------------------------
+
 case "${1:-status}" in
   status)
-    c=$(json_escape "$CONN")
-    if ! exists; then
-      printf '{"text":"%s","tooltip":"Proton VPN: connection \\"%s\\" not found in NetworkManager"}\n' "$ICON_OFF" "$c"
-    elif is_up; then
-      printf '{"text":"%s","tooltip":"Proton VPN on (%s). Click to disconnect.","class":"active","color":"%s"}\n' "$ICON_ON" "$c" "$(theme_green)"
-    else
-      printf '{"text":"%s","tooltip":"Proton VPN off. Click to connect (%s)."}\n' "$ICON_OFF" "$c"
-    fi
+    status
     ;;
   toggle|on|off)
     # One toggle at a time, so a double-click can't race itself.
