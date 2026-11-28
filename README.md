@@ -270,6 +270,57 @@ sed 's|^Exec=foliate |Exec=/home/cchapman/.local/bin/foliate-light |' \
 Foliate is single-instance: quit it fully before relaunching, or the new
 launch hands off to the running process without the overlay.
 
+### `proton-wg`: Proton VPN on/off toggle in the bar
+
+Defined in [`bin/proton-wg`](bin/proton-wg).
+
+**Why:** Proton's own CLI (`proton-vpn-cli` 1.0.5) stopped connecting after
+the Oct 2026 update. It aborts in libnm under glib 2.90 because of a GVariant
+data race ([GLib #4140](https://gitlab.gnome.org/GNOME/glib/-/work_items/4140)),
+and the rest of the time its agent handshake times out. A plain WireGuard
+config from the Proton account, imported into NetworkManager, avoids
+Proton's software entirely. This script turns that connection on and off and
+shows its state in the bar.
+
+```bash
+proton-wg status   # Waybar-style JSON for the bar
+proton-wg toggle   # connect or disconnect, with a notification
+proton-wg on|off
+```
+
+It controls the NetworkManager connection named `Proton US-FREE#113`. Set
+`PROTON_WG_CONN` to use another one. If a connect fails, it takes the
+connection back down so a half-made tunnel can't block traffic.
+
+**Setup:**
+1. On account.protonvpn.com/downloads, under WireGuard configuration, choose
+   GNU/Linux and create a config. Free accounts can pick specific free servers.
+2. Import it. NetworkManager uses the file name as the interface name, which
+   must be 15 characters or fewer, so rename the file first:
+   ```bash
+   cp ~/Downloads/<config>.conf /tmp/pvpn-us.conf
+   nmcli connection import type wireguard file /tmp/pvpn-us.conf
+   nmcli connection modify pvpn-us connection.id "Proton US-FREE#113" connection.autoconnect no
+   rm /tmp/pvpn-us.conf   # it holds the private key; NetworkManager keeps its own copy
+   ```
+3. Add the bar entry to `~/.config/omarchy/shell.json` under
+   `bar.layout.right`. shell.json isn't tracked here, so this snippet is the
+   record:
+   ```json
+   {
+     "id": "proton-wg",
+     "type": "command",
+     "exec": "$HOME/.local/bin/proton-wg status",
+     "interval": 2,
+     "onClick": "$HOME/.local/bin/proton-wg toggle",
+     "tooltip": "Proton VPN (WireGuard)"
+   }
+   ```
+
+The icon is a red VPN shield when connected and a plain crossed-out shield
+when not. Proton configs expire after a year (this one on Nov 28, 2027). You
+can extend them from the same downloads page.
+
 ### Window half-snapping (`SUPER+[` / `SUPER+]`)
 
 Defined in [`hypr/bindings.lua`](hypr/bindings.lua).
