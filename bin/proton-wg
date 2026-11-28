@@ -13,7 +13,7 @@
 # Set PROTON_WG_CONN to use a different connection.
 
 CONN="${PROTON_WG_CONN:-Proton US-FREE#113}"
-ICON_ON=$'\U000F0582'    # nf-md-vpn
+ICON_ON=$'\U000F099D'    # nf-md-shield_lock
 ICON_OFF=$'\U000F099E'   # nf-md-shield_off_outline
 APP="Proton VPN"
 
@@ -27,6 +27,13 @@ exists() {
 
 notify() {
   command -v notify-send >/dev/null && notify-send -a "$APP" "$@"
+}
+
+# The current Omarchy theme's green, for the bar icon when connected.
+theme_green() {
+  local f="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/current/theme/colors.toml" c
+  c=$(sed -nE 's/^green *= *"(#[0-9A-Fa-f]{6})".*/\1/p' "$f" 2>/dev/null | head -1)
+  printf '%s' "${c:-#4caf50}"
 }
 
 json_escape() {
@@ -59,7 +66,7 @@ case "${1:-status}" in
     if ! exists; then
       printf '{"text":"%s","tooltip":"Proton VPN: connection \\"%s\\" not found in NetworkManager"}\n' "$ICON_OFF" "$c"
     elif is_up; then
-      printf '{"text":"%s","tooltip":"Proton VPN on (%s). Click to disconnect.","class":"active"}\n' "$ICON_ON" "$c"
+      printf '{"text":"%s","tooltip":"Proton VPN on (%s). Click to disconnect.","class":"active","color":"%s"}\n' "$ICON_ON" "$c" "$(theme_green)"
     else
       printf '{"text":"%s","tooltip":"Proton VPN off. Click to connect (%s)."}\n' "$ICON_OFF" "$c"
     fi

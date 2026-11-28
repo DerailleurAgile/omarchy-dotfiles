@@ -12,6 +12,7 @@ hypr/     ~/.config/hypr/*                     (Hyprland: keybindings, monitors,
 bin/      ~/.local/bin/*                       (personal scripts)
 hooks/    ~/.config/omarchy/hooks/<event>.d/*  (omarchy automation hooks)
 plugins/  ~/.config/omarchy/plugins/<id>/*     (omarchy-shell plugins)
+bar/modules/  ~/.config/omarchy/bar/modules/*  (custom "type": "qml" bar modules)
 cliamp/   ~/.config/cliamp/{config.toml,playlists/*}  (cliamp player settings + playlists)
 foliate/  ~/.config/com.github.johnfactotum.Foliate/themes/*  (Foliate custom themes)
 applications/  ~/.local/share/applications/*   (desktop-entry overrides)
@@ -303,22 +304,25 @@ connection back down so a half-made tunnel can't block traffic.
    nmcli connection modify pvpn-us connection.id "Proton US-FREE#113" connection.autoconnect no
    rm /tmp/pvpn-us.conf   # it holds the private key; NetworkManager keeps its own copy
    ```
-3. Add the bar entry to `~/.config/omarchy/shell.json` under
+3. Link the bar module and add it to `~/.config/omarchy/shell.json` under
    `bar.layout.right`. shell.json isn't tracked here, so this snippet is the
    record:
+   ```bash
+   mkdir -p ~/.config/omarchy/bar/modules
+   ln -s ~/Work/omarchy-dotfiles/bar/modules/proton-wg.qml ~/.config/omarchy/bar/modules/
+   ```
    ```json
-   {
-     "id": "proton-wg",
-     "type": "command",
-     "exec": "$HOME/.local/bin/proton-wg status",
-     "interval": 2,
-     "onClick": "$HOME/.local/bin/proton-wg toggle",
-     "tooltip": "Proton VPN (WireGuard)"
-   }
+   { "id": "proton-wg", "type": "qml" }
    ```
 
-The icon is a red VPN shield when connected and a plain crossed-out shield
-when not. Proton configs expire after a year (this one on Nov 28, 2027). You
+The bar side is [`bar/modules/proton-wg.qml`](bar/modules/proton-wg.qml), a
+small QML module that polls `proton-wg status` every 2 seconds and runs
+`proton-wg toggle` on left-click. It's QML rather than a plain `"type":
+"command"` module because the command module always draws its "active" state
+in the theme's urgent color (red), which reads as an error. Connected shows a
+shield with a padlock in the theme's `green`, read from the current theme's
+`colors.toml` so it follows theme changes. Disconnected shows a crossed-out
+shield in the normal bar color. Proton configs expire after a year (this one on Nov 28, 2027). You
 can extend them from the same downloads page.
 
 ### Window half-snapping (`SUPER+[` / `SUPER+]`)
