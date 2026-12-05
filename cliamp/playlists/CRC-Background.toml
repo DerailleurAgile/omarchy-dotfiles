@@ -56,3 +56,9 @@ path = "https://www.youtube.com/watch?v=tYDAAceJvu8"
 title = "Sere: Atmospheric Sci-Fi Ambient Music for Autumn"
 artist = "Futurescapes"
 duration_secs = 3600
+
+[[track]]
+path = "https://www.youtube.com/watch?v=mB5kfLqS6ao"
+title = "Acedia: Atmospheric Sci-Fi Ambient Music for Relaxation"
+artist = "Futurescapes"
+duration_secs = 3600
