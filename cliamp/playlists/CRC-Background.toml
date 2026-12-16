@@ -68,3 +68,9 @@ path = "https://www.youtube.com/watch?v=mB5kfLqS6ao"
 title = "Acedia: Atmospheric Sci-Fi Ambient Music for Relaxation"
 artist = "Futurescapes"
 duration_secs = 3600
+
+[[track]]
+path = "https://www.youtube.com/watch?v=r74VZD1Ml1k"
+title = "Interstice: Dark Ethereal Sci-Fi Ambient Music"
+artist = "Futurescapes"
+duration_secs = 3600
